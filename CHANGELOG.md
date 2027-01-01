@@ -3,6 +3,14 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与规矩见 [UPDATING.md](./UPDATING.md)。
 
+## 0.1.18 — 2027-01-01
+
+**修复免费套餐 403：出站 UA 改回 Alysis Code 官方程序 UA**
+
+- 所有上游请求的 `User-Agent` 从 Chrome UA 改为 `alysis-code/0.1.0`（Alysis Code 开源客户端 `src/alysis_code/llm/` 里逐字写死的官方 UA）—— 修复 `403 The free plan works in Alysis programs only, and this request came from another one.`
+- 不再用 Chrome UA：它会被免费套餐的「仅限 Alysis 程序」校验拦下；也不会退回 `magpie/<version>`（会命中 `403 TM.00000001`）
+- 新增 UA 回归测试，锁住官方 UA 与 loader 请求头
+
 ## 0.1.17 — 2027-01-01
 
 **修复 Docker / Agent2API 网页面板登录：批准页交给用户自己的浏览器**

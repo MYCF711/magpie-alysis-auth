@@ -97,6 +97,9 @@ magpie 桌面端的默认方式不弹浏览器，它读的是本机 Alysis Code 
 **某个模型报 `model_not_allowed` / `Unknown hosted model`？**
 这个模型不在你账号的可用目录里（免费层没有 DeepSeek V4 Pro）。换 `deepseek-flash` 或 `glm-5.3-flash`。
 
+**报 403 `The free plan works in Alysis programs only, and this request came from another one`？**
+这是上游按出站 `User-Agent` 判定“请求不是 Alysis 程序发的”。插件自 0.1.18 起统一使用 Alysis Code 官方 UA `alysis-code/0.1.0`（与开源客户端 `src/alysis_code/llm/` 一致）；升级后重试即可。如果仍出现，检查中间代理/网关是否改写了 `User-Agent`。
+
 **一直 429 / 排队很久？**
 免费层的 DeepSeek 与 GLM 容量池在高峰会满员。429 由 magpie 的账号路由处理（换号或降级），插件自己不排队重试；错峰（凌晨/清晨）成功率更高。额度不会因为 429 被扣（上游明确 `No generation was started or credits charged`）。
 

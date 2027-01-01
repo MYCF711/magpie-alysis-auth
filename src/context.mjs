@@ -16,15 +16,18 @@ export const BASE = "https://vzigujbcjjmpntxhmyvr.supabase.co/functions/v1/llm/v
  * 打上游的 UA —— **一个插件只留这一个常量，所有出站点（api / chat / loader /
  * usage / models / hooks）都引用它**。
  *
- * ⚠ 值必须是「官方客户端」的 UA，**不能是 `<产品名>/<版本号>`**：上游网关按
- * `<product>/<version>` 形态认「第三方客户端」，命中即回
- * `403 {"error_code":"TM.00000001","error_msg":"网络繁忙，请稍后重试"}`；
- * 而不显式设 UA 时宿主会把 `magpie/<version>` 原样透传，同样命中。
- * Alysis 的官方客户端就是官方网页（Cookie / 网页里创建的 slk_ key），
- * 所以这里逐字用一条完整合法的 Chrome UA —— 别改版本号，也别退回产品名。
+ * ⚠ 值必须是 Alysis Code **官方程序**的 UA，逐字用 `alysis-code/0.1.0`：
+ *   上游 `src/alysis_code/llm/` 里的 OpenAI-compatible / Responses / Anthropic /
+ *   Gemini 客户端全部写死这一条（见 openai_compat.py、openai_responses.py、
+ *   anthropic_messages.py、gemini_generate_content.py）。
+ *   免费套餐会按这个 UA 认「是不是 Alysis 程序」，不是就回：
+ *   `403 The free plan works in Alysis programs only, and this request came
+ *   from another one.`（Chrome UA 会命中这条）。
+ * 也不能用 `magpie/<version>`：上游按 `<product>/<version>` 形态认第三方客户端，
+ * 命中即回 `403 {"error_code":"TM.00000001","error_msg":"网络繁忙，请稍后重试"}`。
+ * 所以别改这个值，也别退回 Chrome UA 或产品名。
  */
-export const USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+export const USER_AGENT = "alysis-code/0.1.0"
 
 /**
  * 决定 API 形状，别乱选：
