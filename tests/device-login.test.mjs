@@ -28,25 +28,66 @@ function jsonResponse(body, status = 200) {
 }
 
 test("approvalUrl：带 code 且做 URL 编码，指向 activate 页", () => {
-  assert.equal(approvalUrl("AB-12"), "https://alysiscode.com/activate?code=AB-12")
-  assert.equal(approvalUrl("a b&c"), "https://alysiscode.com/activate?code=a%20b%26c")
-  assert.equal(approvalUrl(""), "https://alysiscode.com/activate?code=")
+  assert.equal(approvalUrl("AB-12"), "https://alysisai.com/activate?code=AB-12")
+  assert.equal(approvalUrl("a b&c"), "https://alysisai.com/activate?code=a%20b%26c")
+  assert.equal(approvalUrl(""), "https://alysisai.com/activate?code=")
 })
 
-test("startDeviceGrant：解析 device_code / user_code / interval / expires_in", async () => {
+test("startDeviceGrant：解析 device_code / user_code / interval / expires_in 与服务端批准链接", async () => {
   const restore = stubFetch(async (url, init) => {
     assert.match(String(url), /\/device-code$/)
     const body = JSON.parse(String(init.body))
     assert.equal(body.client_name, "magpie-alysis-code @ test")
     assert.ok(body.installation_id)
-    return jsonResponse({ device_code: "dc-1", user_code: "UC-1", interval: 5, expires_in: 900 })
+    return jsonResponse({
+      device_code: "dc-1",
+      user_code: "UC-1",
+      verification_url: "https://alysisai.com/activate",
+      verification_url_complete: "https://alysisai.com/activate?code=UC-1",
+      interval: 5,
+      expires_in: 900,
+    })
   })
   try {
     const grant = await startDeviceGrant({ clientName: "magpie-alysis-code @ test", installationId: "i-1" })
     assert.deepEqual(
-      { deviceCode: grant.deviceCode, userCode: grant.userCode, intervalS: grant.intervalS, expiresInS: grant.expiresInS },
-      { deviceCode: "dc-1", userCode: "UC-1", intervalS: 5, expiresInS: 900 },
+      {
+        deviceCode: grant.deviceCode,
+        userCode: grant.userCode,
+        intervalS: grant.intervalS,
+        expiresInS: grant.expiresInS,
+        verificationUrl: grant.verificationUrl,
+        verificationUrlComplete: grant.verificationUrlComplete,
+      },
+      {
+        deviceCode: "dc-1",
+        userCode: "UC-1",
+        intervalS: 5,
+        expiresInS: 900,
+        verificationUrl: "https://alysisai.com/activate",
+        verificationUrlComplete: "https://alysisai.com/activate?code=UC-1",
+      },
     )
+  } finally {
+    restore()
+  }
+})
+
+test("startDeviceGrant：服务端没给 complete 时用 verification_url 补 code，非 https 当没给", async () => {
+  let response = {
+    device_code: "dc-2",
+    user_code: "a b&c",
+    verification_url: "https://alysisai.com/activate",
+  }
+  const restore = stubFetch(async () => jsonResponse(response))
+  try {
+    const grant = await startDeviceGrant({ clientName: "test", installationId: "i-2" })
+    assert.equal(grant.verificationUrlComplete, "https://alysisai.com/activate?code=a+b%26c")
+
+    response = { device_code: "dc-3", user_code: "UC-3", verification_url: "http://insecure.example/activate" }
+    const fallback = await startDeviceGrant({ clientName: "test", installationId: "i-3" })
+    assert.equal(fallback.verificationUrl, "")
+    assert.equal(fallback.verificationUrlComplete, "https://alysisai.com/activate?code=UC-3")
   } finally {
     restore()
   }

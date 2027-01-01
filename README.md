@@ -30,7 +30,7 @@
 
 ## 安装
 
-前置只有一件事：**在 Alysis Code 桌面端登录**（免费账号即可）。
+magpie 桌面端的前置只有一件事：**在 Alysis Code 桌面端登录**（免费账号即可）。如果你是在 **Agent2API（Docker / 网页面板）** 里加载本插件，不需要容器里有 Alysis 客户端或浏览器，直接看下面的[「在 Agent2API（含 Docker）里登录」](#在-agent2api含-docker里登录)。
 
 插件自己直连 Alysis 上游网关（每个账号用自己的 `slk_` key），**不需要 alysis2api、也不需要任何本地反代或中间进程**。装好就能用；机器上碰巧还开着一个本地反代也没有影响，它不会被用到。
 
@@ -44,21 +44,39 @@ magpie plugin add magpie-alysis-code
 magpie plugin add github:MYCF711/magpie-alysis-auth
 ```
 
-装好后在 magpie 的供应商列表点 **Alysis Code 免费额度** → 登录。两种方式，都不碰默认浏览器：
+装好后在 magpie 的供应商列表点 **Alysis Code 免费额度** → 登录。桌面端两种方式，都不碰默认浏览器：
 
 | 方式 | 做什么 | 打开浏览器？ |
 | --- | --- | --- |
 | **使用本机 Alysis Code 登录态**（默认） | 读 `%LOCALAPPDATA%\alysis\alysis\credentials.json` 里的 `slk_` key | 不打开 |
 | **在隔离浏览器里登录**（备选） | 设备码 + 一次性 Chromium `user-data-dir` 打开 `/activate`，批准后拿 key，窗口关闭即删 profile | 只开隔离窗口，不复用日常浏览器的登录态 |
 
-### 浏览器隔离
+### 在 Agent2API（含 Docker）里登录
 
-插件绝不调用默认浏览器去打开登录页。备选方式用的是 `src/device-login.mjs` + `src/browser-login.mjs`：
+本插件是 magpie / OpenCode 风格的供应商脚本，Agent2API 通过 Bun 脚本宿主加载它。检测到 Agent2API 宿主环境后，登录方式会切换为：
+
+| 方式 | 做什么 | 需要容器里有浏览器？ |
+| --- | --- | --- |
+| **在浏览器里登录**（默认） | 向 `/device-code` 申请设备码，把上游返回的批准链接（`verification_url_complete`）交给 Agent2API，由宿主在**你自己的浏览器**打开；插件只轮询 `/device-token` | 不需要 |
+| **使用本机 Alysis Code 登录态** | 读挂载进来的 `credentials.json`（`ALYSIS_CONFIG_DIR` 或 `~/.alysis`） | 不需要 |
+
+Agent2API 下不会出现「在隔离浏览器里登录」：网关容器里没有浏览器，也不需要为了登录去装一个。批准页地址以服务端返回的 `verification_url_complete` 为准（当前是 `https://alysisai.com/activate?code=...`）。
+
+宿主环境检测靠 Agent2API 自己的环境变量（Docker 镜像与 Linux 服务安装都会设置）。如果检测不到，或想强制指定打开方式，可设置：
+
+- `ALYSIS_LOGIN_BROWSER=external`：把批准链接交给宿主/用户浏览器（Docker、远程面板用这个）；
+- `ALYSIS_LOGIN_BROWSER=isolated`：在网关机器上启动隔离 Chromium（magpie 桌面端默认）。
+
+### 浏览器隔离（magpie 桌面端）
+
+在 magpie 桌面端，插件绝不调用默认浏览器去打开登录页。备选方式用的是 `src/device-login.mjs` + `src/browser-login.mjs`：
 
 - 启动参数带独立的 `--user-data-dir=%TEMP%\magpie-alysis-login-*`，没有用户日常浏览器的 Cookie / 扩展 / 同步；
 - 用完立刻 `kill` 并删除整个临时 profile；
 - 找不到 Chromium 内核浏览器时明确报错，不会退回默认浏览器；
 - 设备码流程只在 https 上走，`device_code` 与 `slk_` key 不经过明文连接。
+
+在 Agent2API 宿主下，批准页是由宿主交给用户自己的浏览器打开的（不是插件启动的浏览器）；这条路径不会在网关机器上创建 profile，也不依赖 Chromium。
 
 ### 命令行
 
@@ -73,8 +91,8 @@ magpie plugin list
 **装上了但模型列表是空的？**
 先确认这个账号登录成功（供应商那一行显示 signed in；没登录时插件退回内置的静态模型）。登录靠读本机 Alysis Code 的登录态，桌面端没登录就会是空的。
 
-**登录点了没反应？**
-默认方式不弹浏览器，它读的是本机 Alysis Code 的登录态。确认 Alysis Code 已经登录（`alysis whoami` 能显示账号），再点一次。本机客户端没登录时，改用「在隔离浏览器里登录」。
+**登录点了没反应 / 提示找不到本机凭证？**
+magpie 桌面端的默认方式不弹浏览器，它读的是本机 Alysis Code 的登录态。确认 Alysis Code 已经登录（`alysis whoami` 能显示账号），再点一次；本机客户端没登录时，改用「在隔离浏览器里登录」。在 Agent2API / Docker 里请用「在浏览器里登录」：面板会给出批准链接并在你的浏览器打开，若浏览器拦截弹窗，复制面板上的链接手动打开即可。
 
 **某个模型报 `model_not_allowed` / `Unknown hosted model`？**
 这个模型不在你账号的可用目录里（免费层没有 DeepSeek V4 Pro）。换 `deepseek-flash` 或 `glm-5.3-flash`。

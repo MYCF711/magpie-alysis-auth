@@ -27,7 +27,9 @@ import { findBrowser } from "./browser-login.mjs"
 import { USER_AGENT } from "./context.mjs"
 
 const DEFAULT_CLOUD_API = "https://vzigujbcjjmpntxhmyvr.supabase.co/functions/v1"
-const SITE_URL = "https://alysiscode.com"
+// 浏览器登录 / 设备批准 / 账户页在 alysisai.com（产品站 alysiscode.com 不是账户站）。
+// 真实批准链接优先用 /device-code 返回的 verification_url_complete；这里只是兜底。
+export const SITE_URL = "https://alysisai.com"
 const DEFAULT_INTERVAL_S = 3
 const DEFAULT_EXPIRES_S = 15 * 60
 const POLL_TIMEOUT_MS = 15 * 60_000
@@ -36,6 +38,27 @@ const PREPARE_TIMEOUT_MS = 5 * 60_000
 function cloudApi() {
   const raw = process.env.ALYSIS_CLOUD_API_URL || DEFAULT_CLOUD_API
   return String(raw).replace(/\/+$/, "")
+}
+
+/** 只接受 https 地址；上游返回别的形状就当没给。 */
+function httpsUrl(value) {
+  try {
+    const url = new URL(String(value || "").trim())
+    return url.protocol === "https:" ? url.toString() : ""
+  } catch {
+    return ""
+  }
+}
+
+/** 给 verification_url 补上 code；已有 code 以服务端给的 complete 为准。 */
+function withCode(url, userCode) {
+  try {
+    const next = new URL(url)
+    next.searchParams.set("code", String(userCode || ""))
+    return next.toString()
+  } catch {
+    return ""
+  }
 }
 
 function postJson(url, body, timeoutMs = 15_000) {
@@ -74,15 +97,20 @@ export async function startDeviceGrant({ clientName, installationId } = {}) {
   if (!deviceCode || !userCode) throw new Error("设备码服务没有返回 device_code / user_code")
   const interval = Number(data.interval)
   const expiresIn = Number(data.expires_in)
+  const verificationUrl = httpsUrl(data.verification_url)
+  const verificationUrlComplete =
+    httpsUrl(data.verification_url_complete) || (verificationUrl ? withCode(verificationUrl, userCode) : "") || approvalUrl(userCode)
   return {
     deviceCode,
     userCode,
     intervalS: Number.isFinite(interval) && interval > 0 ? interval : DEFAULT_INTERVAL_S,
     expiresInS: Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : DEFAULT_EXPIRES_S,
+    verificationUrl,
+    verificationUrlComplete,
   }
 }
 
-/** 用户批准页地址（隔离浏览器打开这个，不碰默认浏览器）。 */
+/** 用户批准页地址的兜底拼法；正常情况下用 grant.verificationUrlComplete。 */
 export function approvalUrl(userCode) {
   return `${SITE_URL}/activate?code=${encodeURIComponent(String(userCode || ""))}`
 }

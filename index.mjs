@@ -60,7 +60,8 @@ import { usage as buildUsage, usageWindow } from "./src/quota.mjs"
 import { USER_AGENT } from "./src/context.mjs"
 import { createRefreshLock } from "./src/refresh-lock.mjs"
 import { createUsageCache } from "./src/usage-cache.mjs"
-import { startDeviceGrant, approvalUrl, pollForKey, openIsolatedBrowser } from "./src/device-login.mjs"
+import { startDeviceGrant, approvalUrl, pollForKey, openIsolatedBrowser, SITE_URL } from "./src/device-login.mjs"
+import { loginBrowserMode } from "./src/login-mode.mjs"
 
 // ── 配置 ──────────────────────────────────────────────────────────────
 
@@ -202,6 +203,175 @@ async function resolveAccountId(key) {
   }
 }
 
+/** 设备码 / 本机凭证拿到 slk_ key 后，统一构造登录成功结果。 */
+async function signedInResult(key) {
+  if (!/^slk_/.test(key)) {
+    return { type: "failed", error: "服务端返回的 key 不是 slk_ 开头，拒绝保存" }
+  }
+  return {
+    type: "success",
+    access: key,
+    // slk_ key 长期有效、不轮换；refresh 只是为了让字段齐全。
+    refresh: key,
+    // slk_ key 不会过期：给一个远期时间，避免宿主反复触发续期。
+    expires: Date.now() + 365 * 24 * 3600 * 1000,
+    // accountId 是「名字」，不是身份；内部指纹只进 uid。
+    accountId: await resolveAccountId(key),
+    uid: fingerprint(key),
+  }
+}
+
+/**
+ * 登录方式。
+ *
+ * magpie 桌面端：读本机 Alysis Code 登录态 → 隔离浏览器 + 设备码。
+ * Agent2API 脚本宿主（Docker / 网页面板）：宿主没有本机浏览器，设备码方式返回
+ * `{ url, opened: false }`，由宿主把批准链接交给用户自己的浏览器打开；插件只轮询。
+ * 两种宿主下都保留「读本机凭证」作为可用时的快捷路径。
+ */
+function buildLoginMethods() {
+  const external = loginBrowserMode() === "external"
+
+  const local = {
+    type: "oauth",
+    label: `Sign in with ${PROVIDER_NAME}`,
+    prompts: [],
+
+    async authorize(_inputs) {
+      // 铁律 2：authorize 立刻返回；读本机登录态放在 callback 里做。
+      // url 只是给面板显示一个正常地址；opened: true 让 magpie 不要打开它
+      // （打开默认浏览器会复用用户日常浏览器里的 alysis 会话）。
+      return {
+        url: `${SITE_URL}/account`,
+        instructions:
+          "本插件复用本机 Alysis Code 客户端已经登录的免费账号（slk_ key），不用输入任何东西，也不会打开浏览器。请确认 Alysis Code 已登录，然后点继续。",
+        method: "auto",
+        opened: true,
+
+        async callback() {
+          try {
+            const found = readLocalAlysisKey()
+            if (!found) {
+              return {
+                type: "failed",
+                error:
+                  "没有找到本机 Alysis Code 的登录凭证。请先打开 Alysis Code 并用免费账号登录（或运行 `alysis login`），然后重试。",
+              }
+            }
+            return await signedInResult(found.key)
+          } catch (e) {
+            return { type: "failed", error: `读取 Alysis Code 登录态失败：${e?.message ?? e}` }
+          }
+        },
+      }
+    },
+  }
+
+  const device = {
+    type: "oauth",
+    label: external ? `在浏览器里登录（${PROVIDER_NAME}）` : `在隔离浏览器里登录（${PROVIDER_NAME}）`,
+    // Agent2API 扩展字段：强制用用户自己的浏览器打开批准页；magpie 忽略它。
+    ...(external ? { browserMode: "external" } : {}),
+
+    async authorize() {
+      if (!external) {
+        // magpie 桌面：设备码与浏览器都在 callback 里，authorize 立刻返回。
+        return {
+          url: `${SITE_URL}/login?lang=auto`,
+          opened: true,
+          instructions:
+            "会打开一个一次性的隔离浏览器窗口（独立配置，不会复用默认浏览器里的登录态），并自动切到注册页。请在窗口里完成注册/登录，插件会自动填好设备码；窗口关闭后自动完成。请不要用「重新打开」——那条会用默认浏览器。",
+          method: "auto",
+
+          async callback() {
+            let win = null
+            try {
+              const grant = await startDeviceGrant()
+              const activate = grant.verificationUrlComplete
+              win = await openIsolatedBrowser(`${SITE_URL}/login?lang=auto`, {
+                prepare: async (page) => {
+                  const state = await page.evaluate(`
+                    (() => {
+                      const ACTIVATE = ${JSON.stringify(activate)};
+                      const CODE = ${JSON.stringify(grant.userCode)};
+                      const path = location.pathname;
+                      const nodes = Array.from(document.querySelectorAll("a,button"));
+                      const textOf = (n) => (n.textContent || "").trim();
+
+                      // 1) 还在加载 / 空白页：等
+                      if (!path || path === "/" || path === "blank") return "wait";
+
+                      // 2) 批准页：填码并提交
+                      if (path.startsWith("/activate")) {
+                        const input = document.querySelector('input[name="code"]');
+                        const submit = document.querySelector('[data-activate-submit]');
+                        if (input) {
+                          if (input.value !== CODE) {
+                            input.value = CODE;
+                            input.dispatchEvent(new Event("input", { bubbles: true }));
+                            input.dispatchEvent(new Event("change", { bubbles: true }));
+                          }
+                          if (submit && !submit.disabled) { submit.click(); return "done"; }
+                        }
+                        return "wait";
+                      }
+
+                      // 3) 登录页：什么都不点。登录还是注册由用户自己选 ——
+                      //    锁定注册会让人点「登录」后被反复弹回注册页。
+                      if (path.startsWith("/login") || path.startsWith("/signup") || path.startsWith("/register")) {
+                        return "wait";
+                      }
+
+                      // 4) 登录成功后落在账户页：回到批准页填码
+                      location.href = ACTIVATE;
+                      return "wait";
+                    })()
+                  `)
+                  return state === "done" ? "done" : "wait"
+                },
+              })
+              const key = await pollForKey(grant)
+              return await signedInResult(key)
+            } catch (e) {
+              return { type: "failed", error: `隔离浏览器登录失败：${e?.message ?? e}` }
+            } finally {
+              win?.close()
+            }
+          },
+        }
+      }
+
+      // Agent2API 脚本宿主（Docker / 网页面板）：不启动本机浏览器。
+      // 先拿设备码才能把带 code 的批准链接交给宿主；这里只发一个短请求，
+      // 等待用户批准在 callback() 里。
+      let grant
+      try {
+        grant = await startDeviceGrant()
+      } catch (e) {
+        return { type: "failed", error: `设备码服务不可用：${e?.message ?? e}` }
+      }
+      return {
+        url: grant.verificationUrlComplete || approvalUrl(grant.userCode),
+        opened: false,
+        method: "auto",
+        instructions:
+          `会在你的浏览器打开 Alysis 批准页（验证码 ${grant.userCode}）。登录并批准后自动完成；` +
+          "如果浏览器没有自动打开，请复制上面的链接手动打开。",
+
+        async callback() {
+          try {
+            return await signedInResult(await pollForKey(grant))
+          } catch (e) {
+            return { type: "failed", error: `设备码登录失败：${e?.message ?? e}` }
+          }
+        },
+      }
+    },
+  }
+
+  return external ? [device, local] : [local, device]
+}
+
 // ── 插件入口 ──────────────────────────────────────────────────────────
 
 export const AlysisAuthPlugin = async (_ctx, _options) => {
@@ -251,176 +421,7 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
     refreshLead: REFRESH_LEAD_MS,
 
     // ═══ ② 登录 ═══════════════════════════════════════════════════
-    methods: [
-      {
-        type: "oauth",
-        label: `Sign in with ${PROVIDER_NAME}`,
-
-        // 可选：登录前的问题
-        prompts: [
-          // {
-          //   type: "select",
-          //   key: "region",
-          //   message: "Region",
-          //   options: [
-          //     { label: "Global", value: "global" },
-          //     { label: "China", value: "cn", hint: "xxx.cn" },
-          //   ],
-          // },
-          // {
-          //   type: "text",            // 或 "password"（不显示输入）
-          //   key: "team",
-          //   message: "Team id",
-          //   placeholder: "t-...",
-          //   when: { key: "region", op: "eq", value: "global" },
-          //   validate: (v) => (/^t-/.test(v) ? undefined : "Starts with t-"),
-          // },
-        ],
-
-        /**
-         * ⚠ 必须立刻返回，不能在这里 await 用户完成登录。
-         *   否则和 magpie 双向死锁。真正等登录的是 callback()。
-         *
-         * inputs 只在有 prompts 时传入，否则是 undefined。
-         */
-        async authorize(_inputs) {
-          // 铁律 2：authorize 立刻返回；读本机登录态放在 callback 里做。
-          // url 只是给面板显示一个正常地址；opened: true 让 magpie 不要打开它
-          // （打开默认浏览器会复用用户日常浏览器里的 alysis 会话）。
-          return {
-            url: "https://alysiscode.com/account",
-            instructions:
-              "本插件复用本机 Alysis Code 客户端已经登录的免费账号（slk_ key），不用输入任何东西，也不会打开浏览器。请确认 Alysis Code 已登录，然后点继续。",
-            method: "auto", // "auto" | "code"（code = 用户要粘贴授权码）
-            opened: true, // true = 插件自己已经开了页面，magpie 别再开
-
-            async callback() {
-              try {
-                const found = readLocalAlysisKey()
-                if (!found) {
-                  return {
-                    type: "failed",
-                    error:
-                      "没有找到本机 Alysis Code 的登录凭证。请先打开 Alysis Code 并用免费账号登录（或运行 `alysis login`），然后重试。",
-                  }
-                }
-                return {
-                  type: "success",
-                  access: found.key,
-                  // slk_ key 长期有效、不轮换；refresh 只是为了让字段齐全。
-                  refresh: found.key,
-                  // slk_ key 不会过期：给一个远期时间，避免 magpie 反复触发续期。
-                  expires: Date.now() + 365 * 24 * 3600 * 1000,
-
-                  // ⚠ accountId 是「名字」，不是身份：本机登录态里没有用户名，
-                  //   按规范返回空串（宿主会回退成供应商名），内部指纹只进 uid。
-                  accountId: await resolveAccountId(found.key),
-                  uid: fingerprint(found.key),
-                }
-              } catch (e) {
-                return { type: "failed", error: `读取 Alysis Code 登录态失败：${e?.message ?? e}` }
-              }
-            },
-          }
-        },
-      },
-
-      // 备选：隔离浏览器 + 设备码（本机 Alysis Code 没登录时用）。
-      // 绝不用默认浏览器：设备码由插件发起，批准页在一个一次性的 Chromium
-      // user-data-dir 里打开，关闭后整个 profile 删掉。
-      {
-        type: "oauth",
-        label: `在隔离浏览器里登录（${PROVIDER_NAME}）`,
-
-        async authorize() {
-          // 铁律 2：立刻返回。设备码与浏览器都在 callback 里。
-          return {
-            url: "https://alysiscode.com/login?lang=auto", // 只用于面板显示；opened: true 阻止 magpie 打开它
-            opened: true,
-            instructions:
-              "会打开一个一次性的隔离浏览器窗口（独立配置，不会复用默认浏览器里的登录态），并自动切到注册页。请在窗口里完成注册/登录，插件会自动填好设备码；窗口关闭后自动完成。请不要用「重新打开」——那条会用默认浏览器。",
-            method: "auto",
-
-            async callback() {
-              let win = null
-              try {
-                const grant = await startDeviceGrant()
-                const activate = approvalUrl(grant.userCode)
-                // 隔离窗口直接落在登录页，并且默认切到「注册」——隔离 profile 里没有
-                // 任何登录态，首次使用的人大概率还没有账号。已有账号的人点一下「登录」即可。
-                win = await openIsolatedBrowser("https://alysiscode.com/login?lang=auto", {
-                  prepare: async (page) => {
-                    const state = await page.evaluate(`
-                      (() => {
-                        const ACTIVATE = ${JSON.stringify(activate)};
-                        const CODE = ${JSON.stringify(grant.userCode)};
-                        const path = location.pathname;
-                        const nodes = Array.from(document.querySelectorAll("a,button"));
-                        const textOf = (n) => (n.textContent || "").trim();
-
-                        // 1) 还在加载 / 空白页：等
-                        if (!path || path === "/" || path === "blank") return "wait";
-
-                        // 2) 批准页：填码并提交
-                        if (path.startsWith("/activate")) {
-                          const input = document.querySelector('input[name="code"]');
-                          const submit = document.querySelector('[data-activate-submit]');
-                          if (input) {
-                            if (input.value !== CODE) {
-                              input.value = CODE;
-                              input.dispatchEvent(new Event("input", { bubbles: true }));
-                              input.dispatchEvent(new Event("change", { bubbles: true }));
-                            }
-                            if (submit && !submit.disabled) { submit.click(); return "done"; }
-                          }
-                          return "wait";
-                        }
-
-                        // 3) 登录页：什么都不点。登录还是注册由用户自己选 ——
-                        //    锁定注册会让人点「登录」后被反复弹回注册页。
-                        if (path.startsWith("/login") || path.startsWith("/signup") || path.startsWith("/register")) {
-                          return "wait";
-                        }
-
-                        // 4) 登录成功后落在账户页：回到批准页填码
-                        location.href = ACTIVATE;
-                        return "wait";
-                      })()
-                    `)
-                    return state === "done" ? "done" : "wait"
-                  },
-                })
-                const key = await pollForKey(grant)
-                if (!/^slk_/.test(key)) {
-                  return { type: "failed", error: "服务端返回的 key 不是 slk_ 开头，拒绝保存" }
-                }
-                return {
-                  type: "success",
-                  access: key,
-                  refresh: key,
-                  expires: Date.now() + 365 * 24 * 3600 * 1000,
-                  accountId: await resolveAccountId(key),
-                  uid: fingerprint(key),
-                }
-              } catch (e) {
-                return { type: "failed", error: `隔离浏览器登录失败：${e?.message ?? e}` }
-              } finally {
-                win?.close()
-              }
-            },
-          }
-        },
-      },
-
-      // API key 方式（可选）
-      // {
-      //   type: "api",
-      //   label: `${PROVIDER_NAME} API key`,
-      //   placeholder: "xxx-...",
-      //   // 没有 authorize → 原样保存 { type: "api", key }
-      //   // 有 authorize(inputs) → 返回 { type: "success", key }
-      // },
-    ],
+    methods: buildLoginMethods(),
 
     // ═══ ③ 续期 ═══════════════════════════════════════════════════
     /**
