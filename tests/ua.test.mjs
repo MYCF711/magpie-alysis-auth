@@ -1,8 +1,6 @@
 // tests/ua.test.mjs —— 出站 UA 锁
 //
-// 上游按 UA 认「是不是 Alysis 官方程序」：
-//   · Chrome UA → 403 The free plan works in Alysis programs only
-//   · magpie/<version> → 403 TM.00000001
+// 此处只验证本地配置，不代表服务端允许使用免费套餐。
 // 官方 LLM 客户端逐字使用 alysis-code/0.1.0（见 AlysisCode/src/alysis_code/llm）。
 
 import test from "node:test"

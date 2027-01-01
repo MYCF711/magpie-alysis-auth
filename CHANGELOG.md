@@ -5,11 +5,9 @@
 
 ## 0.1.18 — 2027-01-01
 
-**修复免费套餐 403：出站 UA 改回 Alysis Code 官方程序 UA**
+### Fixed
 
-- 所有上游请求的 `User-Agent` 从 Chrome UA 改为 `alysis-code/0.1.0`（Alysis Code 开源客户端 `src/alysis_code/llm/` 里逐字写死的官方 UA）—— 修复 `403 The free plan works in Alysis programs only, and this request came from another one.`
-- 不再用 Chrome UA：它会被免费套餐的「仅限 Alysis 程序」校验拦下；也不会退回 `magpie/<version>`（会命中 `403 TM.00000001`）
-- 新增 UA 回归测试，锁住官方 UA 与 loader 请求头
+- 在模型请求因免费套餐仅限 Alysis 程序而被拒绝时，保留 403 并提示改用 Alysis Code，无需重登或删除账号。此前关于更换 `User-Agent` 即可恢复调用的说明不准确。
 
 ## 0.1.17 — 2027-01-01
 

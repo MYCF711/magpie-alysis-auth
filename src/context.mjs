@@ -20,9 +20,7 @@ export const BASE = "https://vzigujbcjjmpntxhmyvr.supabase.co/functions/v1/llm/v
  *   上游 `src/alysis_code/llm/` 里的 OpenAI-compatible / Responses / Anthropic /
  *   Gemini 客户端全部写死这一条（见 openai_compat.py、openai_responses.py、
  *   anthropic_messages.py、gemini_generate_content.py）。
- *   免费套餐会按这个 UA 认「是不是 Alysis 程序」，不是就回：
- *   `403 The free plan works in Alysis programs only, and this request came
- *   from another one.`（Chrome UA 会命中这条）。
+ *   UA 一致不代表获准使用免费套餐；上游仍可拒绝第三方程序的模型请求。
  * 也不能用 `magpie/<version>`：上游按 `<product>/<version>` 形态认第三方客户端，
  * 命中即回 `403 {"error_code":"TM.00000001","error_msg":"网络繁忙，请稍后重试"}`。
  * 所以别改这个值，也别退回 Chrome UA 或产品名。

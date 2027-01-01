@@ -19,6 +19,10 @@
 连不上网关（`ECONNREFUSED` / `fetch failed`）时，`loader.fetch` 捕获后返回 503 +
 `alysis_upstream_unreachable`，不抛未处理异常。
 
+设备码登录、读取目录和调用模型是不同操作。`loader.fetch` 仅对 403 的小型 JSON 或纯文本错误
+检查 `The free plan works in Alysis programs only`，命中时替换消息，保留 HTTP 状态和上游错误码。
+其他错误原样返回。插件不会为此重试或将账号标为过期；宿主可能另行附加通用提示。
+
 ## 登录：导入本机凭证
 
 `authorize()` 立刻返回（铁律 2），真正的读取放在 `callback()`：

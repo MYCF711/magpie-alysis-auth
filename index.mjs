@@ -62,6 +62,7 @@ import { createRefreshLock } from "./src/refresh-lock.mjs"
 import { createUsageCache } from "./src/usage-cache.mjs"
 import { startDeviceGrant, approvalUrl, pollForKey, openIsolatedBrowser, SITE_URL } from "./src/device-login.mjs"
 import { loginBrowserMode } from "./src/login-mode.mjs"
+import { explainPlanError } from "./src/plan-error.mjs"
 
 // ── 配置 ──────────────────────────────────────────────────────────────
 
@@ -502,14 +503,15 @@ export const AlysisAuthPlugin = async (_ctx, _options) => {
           let body = init?.body
           if (body === undefined && req) body = await req.text()
 
-          // 不读流、不改 body：429 与限流原样交给 magpie 的账号路由处理。
+          // 只解释明确的免费套餐 403；成功流和 429 等仍原样交给宿主。
           try {
-            return await fetch(url, {
+            const response = await fetch(url, {
               method: init?.method ?? "POST",
               headers,
               body,
               signal: init?.signal ?? req?.signal ?? AbortSignal.timeout(300_000),
             })
+            return explainPlanError(response)
           } catch (e) {
             const message = String(e?.message ?? e)
             if (/ECONNREFUSED|fetch failed|connect/i.test(message)) {
