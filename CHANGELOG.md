@@ -3,6 +3,20 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与规矩见 [UPDATING.md](./UPDATING.md)。
 
+## 0.1.18 — 2027-01-01
+
+### Fixed
+
+- 在模型请求因免费套餐仅限 Alysis 程序而被拒绝时，保留 403 并提示改用 Alysis Code，无需重登或删除账号。此前关于更换 `User-Agent` 即可恢复调用的说明不准确。
+
+## 0.1.17 — 2027-01-01
+
+**修复 Docker / Agent2API 网页面板登录：批准页交给用户自己的浏览器**
+
+- 在 Agent2API 脚本宿主（Docker / 网页面板）里，登录方式改为「在浏览器里登录」：插件把设备码批准链接交给宿主，由宿主在用户自己的浏览器打开，插件只轮询 `device-token` —— 不再要求网关机器上有 Chromium 或本机 Alysis 客户端凭证
+- magpie 桌面端保持原有行为：默认读本机登录态，备选在隔离 Chromium 里打开批准页；批准链接改用上游 `/device-code` 返回的 `verification_url_complete`（当前为 `alysisai.com`），不再硬编码 `alysiscode.com`
+- 新增 `ALYSIS_LOGIN_BROWSER=external|isolated` 环境变量，可强制指定批准页在用户浏览器还是隔离浏览器打开
+
 ## 0.1.16 — 2026-11-17
 
 **文档与报错文案：删掉「必须先跑 alysis2api」的残留说法**

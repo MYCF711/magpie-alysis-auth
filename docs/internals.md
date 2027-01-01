@@ -19,6 +19,10 @@
 连不上网关（`ECONNREFUSED` / `fetch failed`）时，`loader.fetch` 捕获后返回 503 +
 `alysis_upstream_unreachable`，不抛未处理异常。
 
+设备码登录、读取目录和调用模型是不同操作。`loader.fetch` 仅对 403 的小型 JSON 或纯文本错误
+检查 `The free plan works in Alysis programs only`，命中时替换消息，保留 HTTP 状态和上游错误码。
+其他错误原样返回。插件不会为此重试或将账号标为过期；宿主可能另行附加通用提示。
+
 ## 登录：导入本机凭证
 
 `authorize()` 立刻返回（铁律 2），真正的读取放在 `callback()`：
@@ -39,13 +43,14 @@
 插件只读这些文件，不写。`uid` 用 key 的 SHA-256 前 12 位（区分多账号），`accountId` 留空
 （本机凭证没有用户名；按规范「名字取不到就是空串」，不拿内部 ID 冒充名字）。
 
-## 浏览器隔离（备选登录方式）
+## 设备码登录：桌面端隔离浏览器 / Agent2API 外部浏览器
 
-默认路径不打开任何浏览器。本机客户端没登录时，用「在隔离浏览器里登录」：
+magpie 桌面端默认路径不打开任何浏览器。本机客户端没登录时，用「在隔离浏览器里登录」：
 
 1. `POST {cloud}/device-code`（`client_name` + 随机 `installation_id`）拿 `user_code`；
 2. `openIsolatedBrowser()` 用独立 `--user-data-dir=%TEMP%\magpie-alysis-login-*` 启动 Chromium，
-   打开 `https://alysiscode.com/activate?code=<user_code>` —— 没有用户日常浏览器的 Cookie / 扩展 / 同步；
+   打开上游返回的 `verification_url_complete`（当前是 `https://alysisai.com/activate?code=<user_code>`）——
+   没有用户日常浏览器的 Cookie / 扩展 / 同步；
 3. 轮询 `POST {cloud}/device-token` 直到 `approved`，拿 `slk_` key；
 4. `finally` 里 kill 浏览器并删除整个临时 profile。
 
@@ -53,6 +58,22 @@
 （`_request_device_code` / `_poll_for_key` 的字段与状态机）。云地址不是凭据，服务端按设备键认证。
 
 找不到 Chromium 内核浏览器时明确报错，**不会退回默认浏览器** —— 退回就等于复用用户日常会话。
+
+### Agent2API 脚本宿主（Docker / 网页面板）
+
+Agent2API 用 Bun 加载 OpenCode / Magpie 风格的脚本插件。插件进程跑在网关机器上，
+通常没有浏览器，所以 `src/login-mode.mjs` 在检测到 `AGENT2API_*` 环境变量后返回
+`external`：
+
+1. `authorize()` 里先 `POST {cloud}/device-code`，把 `verification_url_complete` 原样作为
+   `url` 返回，并带 `opened: false` 与 `browserMode: "external"`；
+2. Agent2API 宿主看到 `opened !== true`，把 URL 交给用户自己的浏览器打开
+   （网页面板是 `window.open`；桌面端走系统浏览器）；
+3. `callback()` 只轮询 `POST {cloud}/device-token`，不启动任何本机进程。
+
+`opened: true` 在 Agent2API 宿主里会被解释成「插件自己处理浏览器」，宿主会把 URL 清空、
+`browserMode` 强制成 `plugin`，网页面板因此不会给出任何链接 —— Docker 下不能这么返回。
+强制覆盖：`ALYSIS_LOGIN_BROWSER=external|isolated`。
 
 ## 模型目录
 
